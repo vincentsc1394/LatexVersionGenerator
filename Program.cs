@@ -141,9 +141,9 @@ namespace LatexVersionGenerator
     // ============================================================
     public static class PermGenerator
     {
+        // 保留原有的 Generate 方法作為非 4 選項題目的備用
         public static VersionResult Generate(QuestionInfo q, int versionIdx, int globalSeed)
         {
-            // 防禦：非 4 選項題不參與打亂
             if (q.Choices.Count != 4)
             {
                 return new VersionResult
@@ -165,12 +165,10 @@ namespace LatexVersionGenerator
             }
 
             var rng = new Random(globalSeed + q.Label.GetHashCode() + versionIdx * 9973);
-
             var movablePos = new List<int>();
             var targetPos = new List<int>();
             for (int i = 0; i < q.Choices.Count; i++)
             {
-                // ★ 'F' 與 'P' 皆為固定項，不參與打亂
                 if (q.Choices[i].Type == 'F' || q.Choices[i].Type == 'P') continue;
                 movablePos.Add(i + 1);
                 targetPos.Add(i + 1);
@@ -182,19 +180,57 @@ namespace LatexVersionGenerator
             for (int i = 0; i < movablePos.Count; i++)
                 perm[shuffledTargets[i] - 1] = movablePos[i];
 
-            if (perm.SequenceEqual(new[] { 1, 2, 3, 4 }) && movablePos.Count >= 2)
-            {
-                int a = shuffledTargets[0];
-                int b = shuffledTargets[1];
-                int t = perm[a - 1]; perm[a - 1] = perm[b - 1]; perm[b - 1] = t;
-            }
-
             return new VersionResult
             {
                 Perm = perm,
                 LabelText = BuildLabelText(perm),
                 CorrectLetter = FindCorrectLetter(q, perm)
             };
+        }
+
+        // ★ 新增：根據「指定的目標答案位置」來產生排列
+        public static int[] GeneratePerm(QuestionInfo q, int targetLetter, Random rng)
+        {
+            int correctIdx = -1;
+            HashSet<int> fixedIndices = new HashSet<int>();
+            for (int i = 0; i < 4; i++)
+            {
+                if (q.Choices[i].Type == 'K' || q.Choices[i].Type == 'P') correctIdx = i;
+                if (q.Choices[i].Type == 'F' || q.Choices[i].Type == 'P') fixedIndices.Add(i);
+            }
+
+            int[] perm = new int[4];
+            for (int i = 0; i < 4; i++) perm[i] = -1;
+
+            // 將正確答案放在指定的目標位置 (targetLetter)
+            perm[targetLetter] = correctIdx + 1;
+
+            // 固定選項保持在原位
+            foreach (int fix in fixedIndices)
+            {
+                if (fix != correctIdx)
+                {
+                    perm[fix] = fix + 1;
+                }
+            }
+
+            List<int> remainingSources = new List<int>();
+            List<int> remainingTargets = new List<int>();
+            for (int i = 0; i < 4; i++)
+            {
+                if (perm[i] == -1) remainingTargets.Add(i);
+                if (i != correctIdx && !fixedIndices.Contains(i)) remainingSources.Add(i);
+            }
+
+            // 剩下的選項隨機打亂
+            remainingTargets = remainingTargets.OrderBy(x => rng.Next()).ToList();
+
+            for (int i = 0; i < remainingSources.Count; i++)
+            {
+                perm[remainingTargets[i]] = remainingSources[i] + 1;
+            }
+
+            return perm;
         }
 
         public static string FindCorrectLetter(QuestionInfo q, int[] perm)
@@ -204,10 +240,8 @@ namespace LatexVersionGenerator
                 int origIdx = perm[i] - 1;
                 if (origIdx >= 0 && origIdx < q.Choices.Count)
                 {
-                    // ★ 'K' 與 'P' 皆為正確答案
                     char t = q.Choices[origIdx].Type;
-                    if (t == 'K' || t == 'P')
-                        return "ABCD"[i].ToString();
+                    if (t == 'K' || t == 'P') return "ABCD"[i].ToString();
                 }
             }
             return "?";
@@ -221,7 +255,6 @@ namespace LatexVersionGenerator
             return "(" + string.Join(")(", newLabels) + ")";
         }
     }
-
     // ============================================================
     //  題庫轉換：舊格式 -> 新格式
     // ============================================================
@@ -318,11 +351,136 @@ namespace LatexVersionGenerator
     // ============================================================
     //  對照檔產生器
     // ============================================================
+    // ============================================================
+    //  對照檔產生器 (★ 核心演算法修改)
+    // ============================================================
+    // ============================================================
+    //  對照檔產生器 (★ 核心演算法修改)
+    // ============================================================
+    // ============================================================
+    //  對照檔產生器
+    // ============================================================
     public static class MapTexWriter
     {
         public static void Write(string outputPath, List<string> labelsInOrder,
             Dictionary<string, QuestionInfo> bank, int seed)
         {
+            var rng = new Random(seed);
+
+            // 第一階段：解析所有 4 選項題目，並記錄其屬性
+            var validLabels = new List<string>();
+            var validQuestions = new List<QuestionInfo>();
+            var fixedIndicesDict = new Dictionary<string, HashSet<int>>();
+            var correctIdxDict = new Dictionary<string, int>();
+
+            foreach (var label in labelsInOrder)
+            {
+                if (!bank.TryGetValue(label, out var q)) continue;
+                if (q.Choices.Count != 4) continue;
+
+                validLabels.Add(label);
+                validQuestions.Add(q);
+
+                int correctIdx = -1;
+                HashSet<int> fixedIndices = new HashSet<int>();
+                for (int i = 0; i < 4; i++)
+                {
+                    if (q.Choices[i].Type == 'K' || q.Choices[i].Type == 'P') correctIdx = i;
+                    if (q.Choices[i].Type == 'F' || q.Choices[i].Type == 'P') fixedIndices.Add(i);
+                }
+                correctIdxDict[label] = correctIdx;
+                fixedIndicesDict[label] = fixedIndices;
+            }
+
+            // 第二階段：貪婪演算法分配 B/C/D 版的目標答案
+            var assignments = new Dictionary<string, int[]>();
+            int[,] counts = new int[3, 4]; // 紀錄 B/C/D 版，答案 A/B/C/D 出現的次數
+
+            foreach (var label in validLabels)
+            {
+                int A_q = correctIdxDict[label];
+                HashSet<int> fixedIndices = fixedIndicesDict[label];
+
+                // 找出該題合法的目標答案位置
+                List<int> V = new List<int>();
+                if (fixedIndices.Contains(A_q))
+                {
+                    V.Add(A_q);
+                }
+                else
+                {
+                    for (int i = 0; i < 4; i++)
+                        if (!fixedIndices.Contains(i)) V.Add(i);
+                }
+
+                int[] assign = new int[4];
+                assign[0] = A_q; // A 版固定為原始答案
+
+                // 若只有一個合法答案 (例如 FixedKeyChoiceD)
+                if (V.Count == 1)
+                {
+                    assign[1] = V[0];
+                    assign[2] = V[0];
+                    assign[3] = V[0];
+                    for (int v = 0; v < 3; v++) counts[v, V[0]]++;
+                    assignments[label] = assign;
+                    continue;
+                }
+
+                // 候選答案不排除 A_q，直接從所有合法位置中挑選
+                List<int> R = V;
+
+                List<int> bestAssignment = null;
+                double bestScore = double.MaxValue;
+
+                // 窮舉 B/C/D 版的所有可能答案組合
+                foreach (int b in R)
+                {
+                    foreach (int c in R)
+                    {
+                        foreach (int d in R)
+                        {
+                            double score = 0;
+                            int[] temp = { b, c, d };
+
+                            // 計算這三個答案的分散程度，避免重複排列
+                            int uniqueCount = temp.Distinct().Count();
+                            if (uniqueCount == 1) score += 500; // 三個都一樣，給予極大懲罰
+                            else if (uniqueCount == 2) score += 50;  // 有兩個一樣，給予小懲罰
+
+                            for (int v = 0; v < 3; v++)
+                            {
+                                int ans = temp[v];
+                                int currentCount = counts[v, ans];
+
+                                // 單一版本中，單一字母超過 6 次給予重罰
+                                if (currentCount + 1 > 6) score += 1000;
+                                score += Math.Pow(currentCount + 1, 2);
+                            }
+
+                            if (score < bestScore)
+                            {
+                                bestScore = score;
+                                bestAssignment = new List<int> { b, c, d };
+                            }
+                        }
+                    }
+                }
+
+                // 安全機制：如果過濾後沒有合法組合，退回預設值
+                if (bestAssignment == null)
+                {
+                    bestAssignment = new List<int> { R[0], R[0], R[0] };
+                }
+
+                assign[1] = bestAssignment[0];
+                assign[2] = bestAssignment[1];
+                assign[3] = bestAssignment[2];
+                for (int v = 0; v < 3; v++) counts[v, assign[v + 1]]++;
+                assignments[label] = assign;
+            }
+
+            // 第三階段：產生並輸出 .tex 檔
             var sb = new StringBuilder();
             sb.AppendLine("% Auto-generated by LatexVersionGenerator");
             sb.AppendLine("% " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
@@ -336,25 +494,81 @@ namespace LatexVersionGenerator
                     continue;
                 }
 
-                var versions = new VersionResult[4];
+                if (q.Choices.Count != 4)
+                {
+                    // 非 4 選項題目的備用處理
+                    var versions = new VersionResult[4];
+                    for (int v = 0; v < 4; v++) versions[v] = PermGenerator.Generate(q, v, seed);
+
+                    for (int v = 0; v < 4; v++)
+                    {
+                        char ver = "ABCD"[v];
+                        sb.AppendLine($"\\csdef{{Ver{ver}:{label}}}{{{string.Join(",", versions[v].Perm)}}}");
+                    }
+                    for (int v = 0; v < 4; v++)
+                    {
+                        char ver = "ABCD"[v];
+                        sb.AppendLine($"\\csdef{{VerLabel{ver}:{label}}}{{{versions[v].LabelText}}}");
+                    }
+                    continue;
+                }
+
+                int[] assign = assignments[label];
+                var assignedVersions = new VersionResult[4];
+                var usedLabels = new HashSet<string>();
+
                 for (int v = 0; v < 4; v++)
-                    versions[v] = PermGenerator.Generate(q, v, seed);
+                {
+                    if (v == 0)
+                    {
+                        assignedVersions[v] = new VersionResult
+                        {
+                            Perm = new[] { 1, 2, 3, 4 },
+                            LabelText = "(A)(B)(C)(D)",
+                            CorrectLetter = "ABCD"[assign[0]].ToString()
+                        };
+                        usedLabels.Add(assignedVersions[v].LabelText);
+                    }
+                    else
+                    {
+                        int targetLetter = assign[v];
+                        int[] perm;
+                        string labelText;
+                        int attempts = 0;
+
+                        // 嘗試生成不重複的排列，最多試 50 次
+                        do
+                        {
+                            perm = PermGenerator.GeneratePerm(q, targetLetter, rng);
+                            labelText = PermGenerator.BuildLabelText(perm);
+                            attempts++;
+                        } while (usedLabels.Contains(labelText) && attempts < 50);
+
+                        assignedVersions[v] = new VersionResult
+                        {
+                            Perm = perm,
+                            LabelText = labelText,
+                            CorrectLetter = "ABCD"[targetLetter].ToString()
+                        };
+                        usedLabels.Add(labelText);
+                    }
+                }
 
                 for (int v = 0; v < 4; v++)
                 {
                     char ver = "ABCD"[v];
-                    sb.AppendLine($"\\csdef{{Ver{ver}:{label}}}{{{string.Join(",", versions[v].Perm)}}}");
+                    sb.AppendLine($"\\csdef{{Ver{ver}:{label}}}{{{string.Join(",", assignedVersions[v].Perm)}}}");
                 }
                 for (int v = 0; v < 4; v++)
                 {
                     char ver = "ABCD"[v];
-                    sb.AppendLine($"\\csdef{{VerLabel{ver}:{label}}}{{{versions[v].LabelText}}}");
+                    sb.AppendLine($"\\csdef{{VerLabel{ver}:{label}}}{{{assignedVersions[v].LabelText}}}");
                 }
 
-                // ★ 統計不同排列的數量
+                // 檢查排列重複狀況
                 var distinct = new HashSet<string>();
                 for (int v = 0; v < 4; v++)
-                    distinct.Add(string.Join(",", versions[v].Perm));
+                    distinct.Add(string.Join(",", assignedVersions[v].Perm));
 
                 int movableCount = q.Choices.Count(c => c.Type != 'F' && c.Type != 'P');
                 if (distinct.Count < 4)
@@ -370,19 +584,27 @@ namespace LatexVersionGenerator
             {
                 string label = labelsInOrder[i];
                 if (!bank.TryGetValue(label, out var q)) continue;
+
                 int qIndex = i + 1;
                 for (int v = 0; v < 4; v++)
                 {
-                    var vr = PermGenerator.Generate(q, v, seed);
                     char ver = "ABCD"[v];
-                    sb.AppendLine($"\\csdef{{MCQAnswerKey{ver}:{qIndex}}}{{{vr.CorrectLetter}}}");
+                    string ans;
+                    if (q.Choices.Count == 4)
+                    {
+                        ans = "ABCD"[assignments[label][v]].ToString();
+                    }
+                    else
+                    {
+                        ans = PermGenerator.Generate(q, v, seed).CorrectLetter;
+                    }
+                    sb.AppendLine($"\\csdef{{MCQAnswerKey{ver}:{qIndex}}}{{{ans}}}");
                 }
             }
 
             File.WriteAllText(outputPath, sb.ToString(), new UTF8Encoding(false));
         }
     }
-
     // ============================================================
     //  試卷解析
     // ============================================================

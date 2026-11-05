@@ -234,7 +234,7 @@ namespace LatexVersionGenerator
             this.MinimumSize = new System.Drawing.Size(800, 600);
             this.Name = "Form1";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "LaTeX 選項版本產生器 v1";
+            this.Text = "LaTeX 選項版本產生器";
 
             this.tabControl.ResumeLayout(false);
             this.tabConvert.ResumeLayout(false);

@@ -14,6 +14,9 @@ namespace LatexVersionGenerator
         {
             InitializeComponent();
 
+            // ★ 預設顯示第二個頁籤 (索引從 0 開始，所以 1 代表第二個)
+            tabControl.SelectedIndex = 1;
+            this.Text += " v2";
             // ---- 事件綁定 ----
             btnBrowseDir.Click += (s, e) =>
             {
